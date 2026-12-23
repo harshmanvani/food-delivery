@@ -4,30 +4,19 @@ import org.example.fooddeliverybackend.entity.PaymentMode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class FakePaymentService {
 
     private final long lateDelayMs;
-    private final Map<String, PaymentResult> completedResults = new ConcurrentHashMap<>();
 
     public FakePaymentService(@Value("${app.payment.late-delay-ms:5000}") long lateDelayMs) {
         this.lateDelayMs = lateDelayMs;
     }
 
-    public PaymentResult charge(String idempotencyKey, BigDecimal amount, PaymentMode mode) {
-        // Never charge twice if the gateway already finished this idempotencyKey
-        PaymentResult existing = completedResults.get(idempotencyKey);
-        if (existing != null) {
-            return existing;
-        }
-
-        PaymentResult result = switch (mode) {
+    public PaymentResult charge(PaymentMode mode) {
+        return switch (mode) {
             case SUCCESS -> new PaymentResult(true, newReference(), null);
             case FAIL -> new PaymentResult(false, null, "Simulated payment failure");
             case LATE -> {
@@ -35,13 +24,6 @@ public class FakePaymentService {
                 yield new PaymentResult(true, newReference(), null);
             }
         };
-
-        completedResults.putIfAbsent(idempotencyKey, result);
-        return completedResults.get(idempotencyKey);
-    }
-
-    public Optional<PaymentResult> findResult(String idempotencyKey) {
-        return Optional.ofNullable(completedResults.get(idempotencyKey));
     }
 
     private void sleepLate() {
