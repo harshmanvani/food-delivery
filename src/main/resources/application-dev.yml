@@ -1,0 +1,18 @@
+# Local development database configuration.
+# Set DB_USERNAME and DB_PASSWORD as environment variables before running.
+# Do NOT hardcode real usernames or passwords here or commit them to Git.
+
+# Human-readable database details (no Java/JDBC knowledge required):
+db:
+  host: ${DB_HOST:localhost}        # Database server address ("localhost" = your own computer)
+  port: ${DB_PORT:3306}             # Port MySQL listens on (3306 is the default MySQL port)
+  name: ${DB_NAME:food_delivery_db} # Name of the MySQL database to connect to
+
+spring:
+  datasource:
+    # Connection URL built from the plain values above:
+    #   jdbc:mysql://<host>:<port>/<database-name>
+    # Example resolved value: jdbc:mysql://localhost:3306/food_delivery_db
+    url: jdbc:mysql://${db.host}:${db.port}/${db.name}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
