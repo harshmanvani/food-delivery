@@ -82,6 +82,17 @@ public class RestaurantOrderService {
         return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
     }
 
+    @Transactional
+    public OrderActionResponse markOrderReady(Long restaurantId, Long orderId) {
+        Order order = getRestaurantOrder(restaurantId, orderId);
+        stateMachine.validateTransition(order.getStatus(), OrderStatus.READY_FOR_PICKUP);
+
+        order.setStatus(OrderStatus.READY_FOR_PICKUP);
+        saveHistory(order, OrderStatus.READY_FOR_PICKUP);
+
+        return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
+    }
+
     private void ensureRestaurantExists(Long restaurantId) {
         if (!restaurantRepository.existsById(restaurantId)) {
             throw new ResourceNotFoundException("Restaurant not found: " + restaurantId);
