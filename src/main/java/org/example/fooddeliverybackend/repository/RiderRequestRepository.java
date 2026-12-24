@@ -13,4 +13,6 @@ public interface RiderRequestRepository extends JpaRepository<RiderRequest, Long
     boolean existsByRiderIdAndStatus(Long riderId, RiderRequestStatus status);
 
     Optional<RiderRequest> findByOrderIdAndStatus(Long orderId, RiderRequestStatus status);
+
+    Optional<RiderRequest> findByRiderIdAndStatus(Long riderId, RiderRequestStatus status);
 }

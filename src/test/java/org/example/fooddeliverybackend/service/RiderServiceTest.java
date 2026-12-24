@@ -1,0 +1,348 @@
+package org.example.fooddeliverybackend.service;
+
+import org.example.fooddeliverybackend.entity.Order;
+import org.example.fooddeliverybackend.entity.OrderStatus;
+import org.example.fooddeliverybackend.entity.Restaurant;
+import org.example.fooddeliverybackend.entity.Rider;
+import org.example.fooddeliverybackend.entity.RiderRequest;
+import org.example.fooddeliverybackend.entity.RiderRequestStatus;
+import org.example.fooddeliverybackend.exception.BadRequestException;
+import org.example.fooddeliverybackend.exception.ConflictException;
+import org.example.fooddeliverybackend.exception.ForbiddenException;
+import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
+import org.example.fooddeliverybackend.repository.OrderRepository;
+import org.example.fooddeliverybackend.repository.RiderRepository;
+import org.example.fooddeliverybackend.repository.RiderRequestRepository;
+import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderStatusResponse;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class RiderServiceTest {
+
+    @Mock
+    private RiderRepository riderRepository;
+
+    @Mock
+    private RiderRequestRepository riderRequestRepository;
+
+    @Mock
+    private OrderRepository orderRepository;
+
+    @Mock
+    private RiderAssignmentService riderAssignmentService;
+
+    @InjectMocks
+    private RiderService riderService;
+
+    @Test
+    void rejectsNullOnlineStatus() {
+        assertThrows(BadRequestException.class, () -> riderService.updateStatus(4L, null));
+        verify(riderRepository, never()).findByIdForUpdate(any());
+    }
+
+    @Test
+    void throwsNotFoundWhenRiderDoesNotExist() {
+        when(riderRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+        assertThrows(ResourceNotFoundException.class, () -> riderService.updateStatus(999L, true));
+    }
+
+    @Test
+    void goesOnlineSuccessfully() {
+        Rider rider = Rider.builder().id(1L).name("Vikram").online(false).build();
+        when(riderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(rider));
+
+        RiderStatusResponse response = riderService.updateStatus(1L, true);
+
+        assertTrue(response.online());
+        assertTrue(rider.isOnline());
+        verify(riderRepository).save(rider);
+    }
+
+    @Test
+    void blocksGoingOfflineWithActiveOrder() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(true);
+
+        assertThrows(ConflictException.class, () -> riderService.updateStatus(4L, false));
+        assertTrue(rider.isOnline());
+        verify(riderRequestRepository, never()).findByRiderIdAndStatus(any(), any());
+    }
+
+    @Test
+    void expiresPendingOfferAndReassignsWhenGoingOffline() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).status(OrderStatus.ACCEPTED).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(false);
+        when(riderRequestRepository.findByRiderIdAndStatus(4L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.of(pending));
+
+        RiderStatusResponse response = riderService.updateStatus(4L, false);
+
+        assertFalse(response.online());
+        assertEquals(RiderRequestStatus.EXPIRED, pending.getStatus());
+
+        InOrder inOrder = inOrder(riderRepository, riderRequestRepository, riderAssignmentService);
+        inOrder.verify(riderRepository).saveAndFlush(rider);
+        inOrder.verify(riderRequestRepository).saveAndFlush(pending);
+        inOrder.verify(riderAssignmentService).assignRiderForOrder(order);
+    }
+
+    @Test
+    void goesOfflineCleanlyWithNoPendingOffer() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(false);
+        when(riderRequestRepository.findByRiderIdAndStatus(4L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.empty());
+
+        RiderStatusResponse response = riderService.updateStatus(4L, false);
+
+        assertFalse(response.online());
+        verify(riderAssignmentService, never()).assignRiderForOrder(any());
+    }
+
+    @Test
+    void returnsPendingRequestForRider() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Restaurant restaurant = Restaurant.builder().id(1L).name("Spice Garden").build();
+        Order order = Order.builder()
+                .id(100L)
+                .restaurant(restaurant)
+                .deliveryAddress("MG Road")
+                .totalAmount(new BigDecimal("350.00"))
+                .status(OrderStatus.ACCEPTED)
+                .build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.existsById(4L)).thenReturn(true);
+        when(riderRequestRepository.findByRiderIdAndStatus(4L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.of(pending));
+
+        List<RiderRequestResponse> result = riderService.getPendingRequests(4L);
+
+        assertEquals(1, result.size());
+        assertEquals(10L, result.get(0).requestId());
+        assertEquals(100L, result.get(0).orderId());
+        assertEquals("Spice Garden", result.get(0).restaurantName());
+        assertEquals(RiderRequestStatus.PENDING, result.get(0).status());
+    }
+
+    @Test
+    void returnsEmptyListWhenNoPendingRequest() {
+        when(riderRepository.existsById(4L)).thenReturn(true);
+        when(riderRequestRepository.findByRiderIdAndStatus(4L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.empty());
+
+        assertTrue(riderService.getPendingRequests(4L).isEmpty());
+    }
+
+    @Test
+    void throwsNotFoundWhenListingRequestsForMissingRider() {
+        when(riderRepository.existsById(999L)).thenReturn(false);
+        assertThrows(ResourceNotFoundException.class, () -> riderService.getPendingRequests(999L));
+    }
+
+    @Test
+    void acceptsPendingRequestAndAssignsOrder() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).status(OrderStatus.ACCEPTED).riderId(null).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(false);
+
+        RiderRequestActionResponse response = riderService.acceptRequest(4L, 10L);
+
+        assertEquals(RiderRequestStatus.ACCEPTED, response.requestStatus());
+        assertEquals(4L, order.getRiderId());
+        assertEquals(OrderStatus.ACCEPTED, response.orderStatus());
+        assertNull(response.nextOfferedRiderId());
+        verify(riderRequestRepository).saveAndFlush(pending);
+        verify(orderRepository).saveAndFlush(order);
+    }
+
+    @Test
+    void acceptsPendingRequestWhenOrderAlreadyReadyForPickup() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).status(OrderStatus.READY_FOR_PICKUP).riderId(null).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(false);
+
+        RiderRequestActionResponse response = riderService.acceptRequest(4L, 10L);
+
+        assertEquals(RiderRequestStatus.ACCEPTED, response.requestStatus());
+        assertEquals(4L, order.getRiderId());
+        assertEquals(OrderStatus.READY_FOR_PICKUP, response.orderStatus());
+    }
+
+    @Test
+    void forbidsAcceptingAnotherRidersRequest() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Rider otherRider = Rider.builder().id(5L).name("Sneha").online(true).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .rider(otherRider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+
+        assertThrows(ForbiddenException.class, () -> riderService.acceptRequest(4L, 10L));
+    }
+
+    @Test
+    void blocksAcceptingNonPendingRequest() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        RiderRequest rejected = RiderRequest.builder()
+                .id(10L)
+                .rider(rider)
+                .status(RiderRequestStatus.REJECTED)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(rejected));
+
+        assertThrows(ConflictException.class, () -> riderService.acceptRequest(4L, 10L));
+    }
+
+    @Test
+    void blocksOfflineRiderFromAccepting() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(false).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+
+        assertThrows(ConflictException.class, () -> riderService.acceptRequest(4L, 10L));
+    }
+
+    @Test
+    void blocksAcceptingWhenRiderAlreadyHasActiveOrder() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(true);
+
+        assertThrows(ConflictException.class, () -> riderService.acceptRequest(4L, 10L));
+    }
+
+    @Test
+    void rejectsPendingRequestFlushesFirstAndOffersNextRider() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Rider nextRider = Rider.builder().id(5L).name("Sneha").online(true).build();
+        Order order = Order.builder().id(100L).status(OrderStatus.ACCEPTED).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+        RiderRequest nextOffer = RiderRequest.builder()
+                .id(11L)
+                .order(order)
+                .rider(nextRider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(riderAssignmentService.assignRiderForOrder(order)).thenReturn(Optional.of(nextOffer));
+
+        RiderRequestActionResponse response = riderService.rejectRequest(4L, 10L);
+
+        assertEquals(RiderRequestStatus.REJECTED, response.requestStatus());
+        assertEquals(5L, response.nextOfferedRiderId());
+
+        InOrder inOrder = inOrder(riderRequestRepository, riderAssignmentService);
+        inOrder.verify(riderRequestRepository).saveAndFlush(pending);
+        inOrder.verify(riderAssignmentService).assignRiderForOrder(order);
+    }
+
+    @Test
+    void rejectsPendingRequestWhenNoNextRiderAvailable() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).status(OrderStatus.ACCEPTED).build();
+        RiderRequest pending = RiderRequest.builder()
+                .id(10L)
+                .order(order)
+                .rider(rider)
+                .status(RiderRequestStatus.PENDING)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(riderAssignmentService.assignRiderForOrder(order)).thenReturn(Optional.empty());
+
+        RiderRequestActionResponse response = riderService.rejectRequest(4L, 10L);
+
+        assertEquals(RiderRequestStatus.REJECTED, response.requestStatus());
+        assertNull(response.nextOfferedRiderId());
+    }
+}
