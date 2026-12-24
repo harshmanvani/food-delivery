@@ -28,6 +28,7 @@ public class RestaurantOrderService {
     private final PaymentRepository paymentRepository;
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
+    private final RiderAssignmentService riderAssignmentService;
 
     @Transactional(readOnly = true)
     public List<RestaurantOrderResponse> getPlacedOrders(Long restaurantId) {
@@ -63,6 +64,7 @@ public class RestaurantOrderService {
 
         order.setStatus(OrderStatus.ACCEPTED);
         saveHistory(order, OrderStatus.ACCEPTED);
+        riderAssignmentService.assignRiderForOrder(order);
 
         return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
     }
