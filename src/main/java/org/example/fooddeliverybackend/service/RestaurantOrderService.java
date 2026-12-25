@@ -54,7 +54,7 @@ public class RestaurantOrderService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderActionResponse acceptOrder(Long restaurantId, Long orderId) {
         Order order = getRestaurantOrder(restaurantId, orderId);
 
