@@ -15,6 +15,7 @@ import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.PaymentRepository;
 import org.example.fooddeliverybackend.repository.RestaurantRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -28,6 +29,7 @@ public class RestaurantOrderService {
     private final PaymentRepository paymentRepository;
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
+    private final RiderAssignmentService riderAssignmentService;
 
     @Transactional(readOnly = true)
     public List<RestaurantOrderResponse> getPlacedOrders(Long restaurantId) {
@@ -52,7 +54,7 @@ public class RestaurantOrderService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderActionResponse acceptOrder(Long restaurantId, Long orderId) {
         Order order = getRestaurantOrder(restaurantId, orderId);
 
@@ -63,6 +65,7 @@ public class RestaurantOrderService {
 
         order.setStatus(OrderStatus.ACCEPTED);
         saveHistory(order, OrderStatus.ACCEPTED);
+        riderAssignmentService.assignRiderForOrder(order);
 
         return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
     }
