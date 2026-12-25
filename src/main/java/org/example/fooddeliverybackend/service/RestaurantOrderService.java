@@ -67,7 +67,14 @@ public class RestaurantOrderService {
         saveHistory(order, OrderStatus.ACCEPTED);
         riderAssignmentService.assignRiderForOrder(order);
 
-        return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
+        RiderAssignmentService.AssignmentInfo assignment = riderAssignmentService.getAssignmentInfo(order, true);
+        return new OrderActionResponse(
+                order.getId(),
+                order.getStatus(),
+                order.getPaymentStatus(),
+                assignment.status(),
+                assignment.message()
+        );
     }
 
     @Transactional
@@ -90,7 +97,14 @@ public class RestaurantOrderService {
         order.setStatus(OrderStatus.READY_FOR_PICKUP);
         saveHistory(order, OrderStatus.READY_FOR_PICKUP);
 
-        return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
+        RiderAssignmentService.AssignmentInfo assignment = riderAssignmentService.getAssignmentInfo(order, true);
+        return new OrderActionResponse(
+                order.getId(),
+                order.getStatus(),
+                order.getPaymentStatus(),
+                assignment.status(),
+                assignment.message()
+        );
     }
 
     private void ensureRestaurantExists(Long restaurantId) {

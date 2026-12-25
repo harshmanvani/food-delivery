@@ -14,6 +14,7 @@ import org.example.fooddeliverybackend.entity.PaymentStatus;
 import org.example.fooddeliverybackend.entity.Restaurant;
 import org.example.fooddeliverybackend.exception.BadRequestException;
 import org.example.fooddeliverybackend.exception.ConflictException;
+import org.example.fooddeliverybackend.exception.ForbiddenException;
 import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.CustomerRepository;
 import org.example.fooddeliverybackend.repository.MenuItemRepository;
@@ -41,12 +42,44 @@ public class OrderService {
     private static final BigDecimal MIN_LNG = new BigDecimal("-180");
     private static final BigDecimal MAX_LNG = new BigDecimal("180");
 
+    public record CustomerOrderResponse(
+            Long orderId,
+            OrderStatus status,
+            PaymentStatus paymentStatus,
+            Long riderId,
+            RiderAssignmentService.AssignmentStatus riderAssignmentStatus,
+            String message
+    ) {}
+
     private final CustomerRepository customerRepository;
     private final RestaurantRepository restaurantRepository;
     private final MenuItemRepository menuItemRepository;
     private final OrderRepository orderRepository;
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderPricingCalculator pricingCalculator;
+    private final RiderAssignmentService riderAssignmentService;
+
+    @Transactional(readOnly = true)
+    public CustomerOrderResponse getOrderStatus(Long customerId, Long orderId) {
+        if (!customerRepository.existsById(customerId)) {
+            throw new ResourceNotFoundException("Customer not found: " + customerId);
+        }
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
+        if (!order.getCustomer().getId().equals(customerId)) {
+            throw new ForbiddenException("Order does not belong to customer " + customerId);
+        }
+
+        RiderAssignmentService.AssignmentInfo assignment = riderAssignmentService.getAssignmentInfo(order, false);
+        return new CustomerOrderResponse(
+                order.getId(),
+                order.getStatus(),
+                order.getPaymentStatus(),
+                order.getRiderId(),
+                assignment.status(),
+                assignment.message()
+        );
+    }
 
     @Transactional
     public PlaceOrderResponse placeOrder(Long customerId, PlaceOrderRequest request) {

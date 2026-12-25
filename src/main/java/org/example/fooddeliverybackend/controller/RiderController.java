@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.controller;
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.service.RiderService;
 import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderStatusResponse;
@@ -59,5 +60,21 @@ public class RiderController {
         return riderService.getActiveOrder(riderId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
+    @PutMapping("/orders/{orderId}/pickup")
+    public RiderOrderResponse pickupOrder(
+            @PathVariable Long riderId,
+            @PathVariable Long orderId
+    ) {
+        return riderService.pickupOrder(riderId, orderId);
+    }
+
+    @PutMapping("/orders/{orderId}/deliver")
+    public RiderOrderResponse deliverOrder(
+            @PathVariable Long riderId,
+            @PathVariable Long orderId
+    ) {
+        return riderService.deliverOrder(riderId, orderId);
     }
 }

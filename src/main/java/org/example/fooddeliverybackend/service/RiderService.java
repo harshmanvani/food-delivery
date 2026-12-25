@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.service;
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
+import org.example.fooddeliverybackend.entity.OrderStatusHistory;
 import org.example.fooddeliverybackend.entity.Rider;
 import org.example.fooddeliverybackend.entity.RiderRequest;
 import org.example.fooddeliverybackend.entity.RiderRequestStatus;
@@ -11,6 +12,7 @@ import org.example.fooddeliverybackend.exception.ConflictException;
 import org.example.fooddeliverybackend.exception.ForbiddenException;
 import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
+import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
 import org.springframework.stereotype.Service;
@@ -60,9 +62,13 @@ public class RiderService {
             BigDecimal totalAmount
     ) {}
 
+    public record RiderOrderResponse(Long orderId, Long riderId, OrderStatus status) {}
+
     private final RiderRepository riderRepository;
     private final RiderRequestRepository riderRequestRepository;
     private final OrderRepository orderRepository;
+    private final OrderStatusHistoryRepository orderStatusHistoryRepository;
+    private final OrderStateMachine stateMachine;
     private final RiderAssignmentService riderAssignmentService;
 
     @Transactional
@@ -89,7 +95,8 @@ public class RiderService {
                     });
         } else {
             rider.setOnline(true);
-            riderRepository.save(rider);
+            riderRepository.saveAndFlush(rider);
+            riderAssignmentService.assignWaitingOrders();
         }
 
         return new RiderStatusResponse(rider.getId(), rider.getName(), rider.isOnline());
@@ -199,6 +206,35 @@ public class RiderService {
         );
     }
 
+    @Transactional
+    public RiderOrderResponse pickupOrder(Long riderId, Long orderId) {
+        lockRiderOrThrow(riderId);
+        Order order = getOwnedOrder(riderId, orderId);
+
+        stateMachine.validateTransition(order.getStatus(), OrderStatus.PICKED_UP);
+        order.setStatus(OrderStatus.PICKED_UP);
+        orderRepository.saveAndFlush(order);
+        saveHistory(order, OrderStatus.PICKED_UP);
+
+        return new RiderOrderResponse(order.getId(), riderId, order.getStatus());
+    }
+
+    @Transactional
+    public RiderOrderResponse deliverOrder(Long riderId, Long orderId) {
+        lockRiderOrThrow(riderId);
+        Order order = getOwnedOrder(riderId, orderId);
+
+        stateMachine.validateTransition(order.getStatus(), OrderStatus.DELIVERED);
+        order.setStatus(OrderStatus.DELIVERED);
+        orderRepository.saveAndFlush(order);
+        saveHistory(order, OrderStatus.DELIVERED);
+
+        // Flush above frees active_rider_id in DB so this rider can immediately take a waiting order
+        riderAssignmentService.assignWaitingOrders();
+
+        return new RiderOrderResponse(order.getId(), riderId, order.getStatus());
+    }
+
     private Rider lockRiderOrThrow(Long riderId) {
         return riderRepository.findByIdForUpdate(riderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Rider not found: " + riderId));
@@ -215,5 +251,21 @@ public class RiderService {
             throw new ConflictException("Rider request is already " + request.getStatus());
         }
         return request;
+    }
+
+    private Order getOwnedOrder(Long riderId, Long orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
+        if (!riderId.equals(order.getRiderId())) {
+            throw new ForbiddenException("Order is not assigned to rider " + riderId);
+        }
+        return order;
+    }
+
+    private void saveHistory(Order order, OrderStatus status) {
+        orderStatusHistoryRepository.save(OrderStatusHistory.builder()
+                .order(order)
+                .status(status)
+                .build());
     }
 }
