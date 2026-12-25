@@ -22,11 +22,17 @@ A Spring Boot REST API backend for a food delivery platform featuring server-sid
 - [API Reference](#api-reference)
   - [1. Place Order](#1-place-order)
   - [2. Pay Order](#2-pay-order)
-  - [3. Get Placed Orders (Restaurant)](#3-get-placed-orders-restaurant)
-  - [4. Accept Order (Restaurant)](#4-accept-order-restaurant)
-  - [5. Reject Order (Restaurant)](#5-reject-order-restaurant)
-  - [6. Mark Order Ready (Restaurant)](#6-mark-order-ready-restaurant)
-  - [7. Update Rider Status](#7-update-rider-status)
+  - [3. Get Order Status (Customer)](#3-get-order-status-customer)
+  - [4. Get Placed Orders (Restaurant)](#4-get-placed-orders-restaurant)
+  - [5. Accept Order (Restaurant)](#5-accept-order-restaurant)
+  - [6. Reject Order (Restaurant)](#6-reject-order-restaurant)
+  - [7. Mark Order Ready (Restaurant)](#7-mark-order-ready-restaurant)
+  - [8. Update Rider Status](#8-update-rider-status)
+  - [9. Get Pending Rider Requests](#9-get-pending-rider-requests)
+  - [10. Accept Rider Request](#10-accept-rider-request)
+  - [11. Reject Rider Request](#11-reject-rider-request)
+  - [12. Mark Order Picked Up (Rider)](#12-mark-order-picked-up-rider)
+  - [13. Mark Order Delivered (Rider)](#13-mark-order-delivered-rider)
 - [End-to-End Flow Example](#end-to-end-flow-example)
 - [Database Schema](#database-schema)
 - [Seed Data](#seed-data)
@@ -54,7 +60,10 @@ A Spring Boot REST API backend for a food delivery platform featuring server-sid
 - **Strict Order State Machine:** Validates all order status transitions and logs every transition in `order_status_history`.
 - **Automatic Refund Flagging:** Rejecting a paid order automatically marks both the order and its latest successful payment as `REFUND_PENDING`.
 - **Nearest-Rider Dispatch:** Assigns the closest eligible online rider (using the Haversine formula) with MySQL `FOR UPDATE SKIP LOCKED` locking and generated unique column constraints to prevent double-assignment under concurrency.
+- **Offer Accept/Reject & No Re-Offer:** Riders can view, accept, or reject pending offers; rejecting marks the offer `REJECTED`, keeps the `(order_id, rider_id)` row so the same rider is never offered that order again, and immediately offers it to the next nearest eligible online rider.
+- **Waiting-Order Retry & Clear State:** When no rider is available, orders stay safely in `WAITING_FOR_RIDER` (visible with clear messages to both customer and restaurant) and are automatically retried oldest-first when any rider goes online, when any rider delivers an order, and every 15 seconds via `@Scheduled`.
 - **Automatic Reassignment on Offline:** When a rider with a `PENDING` offer goes offline, that offer is marked `EXPIRED` and the order is immediately offered to the next nearest eligible online rider.
+- **Full Delivery Lifecycle:** Supports restaurant `ready`, rider `pickup` (`READY_FOR_PICKUP → PICKED_UP`), and rider `deliver` (`PICKED_UP → DELIVERED`), which automatically frees the rider's `active_rider_id` for the next order.
 - **Idempotent DB Initialization:** `schema.sql` and `data.sql` run automatically on startup and are safe to re-run.
 
 ---
@@ -249,7 +258,7 @@ Test suites included:
 - `OrderPricingCalculatorTest` — item totals, tax rounding, fees, and grand total
 - `OrderStateMachineTest` — valid/invalid state transitions and terminal states
 - `RiderAssignmentServiceTest` — nearest-rider selection, eligibility checks, tie-breaking, and locking
-- `RiderServiceTest` — going online/offline, active-order guard, and offer expiry/reassignment
+- `RiderServiceTest` — going online/offline, active-order guard, offer expiry/reassignment, get/accept/reject requests, pickup/deliver transitions, and waiting-order retry triggers
 - `FoodDeliveryBackendApplicationTests` — Spring context load test (requires MySQL running with configured credentials)
 
 ---
@@ -268,8 +277,8 @@ stateDiagram-v2
     PLACED --> REJECTED: Restaurant rejects
     PLACED --> CANCELLED: Cancel (schema/SM)
     ACCEPTED --> READY_FOR_PICKUP: Restaurant marks ready
-    READY_FOR_PICKUP --> PICKED_UP: Pickup (schema/SM)
-    PICKED_UP --> DELIVERED: Deliver (schema/SM)
+    READY_FOR_PICKUP --> PICKED_UP: Rider picks up
+    PICKED_UP --> DELIVERED: Rider delivers
     FAILED --> [*]
     REJECTED --> [*]
     CANCELLED --> [*]
@@ -310,9 +319,9 @@ With default configuration (`deliveryFee = 40.00`, `platformFee = 5.00`, `taxRat
 
 ## Rider Assignment Algorithm
 
-Triggered automatically when a restaurant accepts an order (`PUT /restaurants/{restaurantId}/orders/{orderId}/accept`) or when a rider with a `PENDING` offer goes offline (`PUT /riders/{riderId}/status`):
+Triggered automatically when a restaurant accepts an order (`PUT /restaurants/{restaurantId}/orders/{orderId}/accept`), when a rider rejects an offer, or when a rider with a `PENDING` offer goes offline:
 
-1. Skips assignment if the order is not `ACCEPTED`, already has a `rider_id`, or already has a `PENDING` offer in `rider_requests`.
+1. Skips assignment if the order is not `ACCEPTED` or `READY_FOR_PICKUP`, already has a `rider_id`, or already has a `PENDING` offer in `rider_requests`.
 2. Finds all eligible riders from `riders` joined with `rider_locations` where:
    - `is_online = TRUE`
    - Rider has no active order (`status IN ('ACCEPTED', 'READY_FOR_PICKUP', 'PICKED_UP')`)
@@ -321,7 +330,25 @@ Triggered automatically when a restaurant accepts an order (`PUT /restaurants/{r
 3. Sorts candidates by Haversine distance (`DistanceCalculator`) from the restaurant ascending, breaking ties by `riderId` ascending.
 4. Iterates candidates and acquires a row lock via `SELECT * FROM riders WHERE id = :riderId AND is_online = TRUE FOR UPDATE SKIP LOCKED`.
 5. Re-checks eligibility inside the lock, then inserts a `PENDING` row into `rider_requests`.
-6. If no eligible rider is available, the order remains `ACCEPTED` without throwing an error.
+6. If no eligible rider is available, the order stays safely unassigned (`WAITING_FOR_RIDER`) without throwing an error.
+
+### Waiting-Order Retry (`assignWaitingOrders`)
+
+So no accepted/ready order waits forever when all riders are busy:
+- Queries all orders with `status IN ('ACCEPTED', 'READY_FOR_PICKUP')`, `rider_id IS NULL`, and no `PENDING` offer in `rider_requests`, ordered oldest-first (`placed_at ASC, id ASC`).
+- Calls `assignRiderForOrder(order)` on each (continuing to later orders even if an earlier order has no eligible rider left).
+- Runs automatically in 3 places:
+  1. When a rider **goes online** (`PUT /riders/{riderId}/status` with `online: true`)
+  2. When a rider **delivers** an order (`PUT /riders/{riderId}/orders/{orderId}/deliver`)
+  3. Every **15 seconds** via `@Scheduled(fixedDelay = 15000)` (`@EnableScheduling`)
+
+### Derived Rider Assignment Status
+
+Computed live from the database in `RiderAssignmentService.getAssignmentInfo(order, forRestaurant)` so it never drifts out of sync:
+- `NOT_STARTED` — order is not yet `ACCEPTED` / `READY_FOR_PICKUP`
+- `WAITING_FOR_RIDER` — `ACCEPTED` or `READY_FOR_PICKUP`, `rider_id IS NULL`, no `PENDING` offer
+- `OFFERED` — `PENDING` offer exists in `rider_requests`
+- `ASSIGNED` — `order.rider_id` is set
 
 ---
 
@@ -360,11 +387,17 @@ All domain exceptions are handled by `GlobalExceptionHandler` and return a consi
 | --- | --- | --- | --- | --- |
 | Customer | `POST` | `/customers/{customerId}/orders` | `201 Created` | Place a new order |
 | Customer | `POST` | `/customers/{customerId}/orders/{orderId}/pay` | `200 OK` / `402 Payment Required` | Pay for an order (idempotent, simulated) |
+| Customer | `GET` | `/customers/{customerId}/orders/{orderId}` | `200 OK` | Check order status & rider assignment message |
 | Restaurant | `GET` | `/restaurants/{restaurantId}/orders` | `200 OK` | List paid `PLACED` orders for a restaurant |
 | Restaurant | `PUT` | `/restaurants/{restaurantId}/orders/{orderId}/accept` | `200 OK` | Accept a paid order & trigger rider dispatch |
 | Restaurant | `PUT` | `/restaurants/{restaurantId}/orders/{orderId}/reject` | `200 OK` | Reject a placed order & flag refund if paid |
 | Restaurant | `PUT` | `/restaurants/{restaurantId}/orders/{orderId}/ready` | `200 OK` | Mark an accepted order as `READY_FOR_PICKUP` |
 | Rider | `PUT` | `/riders/{riderId}/status` | `200 OK` | Toggle rider online/offline status |
+| Rider | `GET` | `/riders/{riderId}/requests` | `200 OK` | List the rider's current `PENDING` offer |
+| Rider | `PUT` | `/riders/{riderId}/requests/{requestId}/accept` | `200 OK` | Accept a pending offer & assign order |
+| Rider | `PUT` | `/riders/{riderId}/requests/{requestId}/reject` | `200 OK` | Reject a pending offer & offer next rider |
+| Rider | `PUT` | `/riders/{riderId}/orders/{orderId}/pickup` | `200 OK` | Mark a ready order as `PICKED_UP` |
+| Rider | `PUT` | `/riders/{riderId}/orders/{orderId}/deliver` | `200 OK` | Mark a picked-up order as `DELIVERED` & retry waiting orders |
 
 ---
 
@@ -500,7 +533,35 @@ Processes a simulated payment for an order using an idempotency key.
 
 ---
 
-### 3. Get Placed Orders (Restaurant)
+### 3. Get Order Status (Customer)
+
+Returns the current order status, assigned rider (if any), `riderAssignmentStatus`, and a customer-facing message (including clear waiting messaging when no rider is available).
+
+- **Endpoint:** `GET /customers/{customerId}/orders/{orderId}`
+- **Path Parameters:**
+  - `customerId` (`Long`, required) — must own the order
+  - `orderId` (`Long`, required) — ID of the order
+
+- **Success Response:** `200 OK` (`CustomerOrderResponse`)
+
+  ```json
+  {
+    "orderId": 1,
+    "status": "ACCEPTED",
+    "paymentStatus": "SUCCESS",
+    "riderId": null,
+    "riderAssignmentStatus": "WAITING_FOR_RIDER",
+    "message": "All nearby riders are currently busy. Your order is safe and we are searching for the next available rider."
+  }
+  ```
+
+- **Possible Errors:**
+  - `403 Forbidden` — order does not belong to `customerId`
+  - `404 Not Found` — customer or order not found
+
+---
+
+### 4. Get Placed Orders (Restaurant)
 
 Lists all orders for a restaurant that are currently `PLACED` with `paymentStatus = SUCCESS`, ordered oldest-first (`placed_at ASC`).
 
@@ -538,7 +599,7 @@ Lists all orders for a restaurant that are currently `PLACED` with `paymentStatu
 
 ---
 
-### 4. Accept Order (Restaurant)
+### 5. Accept Order (Restaurant)
 
 Transitions a paid order from `PLACED` to `ACCEPTED`, records history, and immediately triggers `RiderAssignmentService` to offer the order (`PENDING` row in `rider_requests`) to the nearest eligible online rider.
 
@@ -554,9 +615,13 @@ Transitions a paid order from `PLACED` to `ACCEPTED`, records history, and immed
   {
     "orderId": 1,
     "status": "ACCEPTED",
-    "paymentStatus": "SUCCESS"
+    "paymentStatus": "SUCCESS",
+    "riderAssignmentStatus": "OFFERED",
+    "message": "Offer sent to a nearby rider — waiting for confirmation."
   }
   ```
+
+  *(If no rider is currently free, `riderAssignmentStatus` is `"WAITING_FOR_RIDER"` with message `"Waiting for a rider — keep preparing. We will auto-assign the next free rider."`.)*
 
 - **Possible Errors:**
   - `403 Forbidden` — order does not belong to `restaurantId`
@@ -565,7 +630,7 @@ Transitions a paid order from `PLACED` to `ACCEPTED`, records history, and immed
 
 ---
 
-### 5. Reject Order (Restaurant)
+### 6. Reject Order (Restaurant)
 
 Transitions an order from `PLACED` to `REJECTED` and records history. If the order was already paid (`paymentStatus = SUCCESS`), both the order and its latest successful payment record are automatically updated to `REFUND_PENDING`.
 
@@ -581,7 +646,9 @@ Transitions an order from `PLACED` to `REJECTED` and records history. If the ord
   {
     "orderId": 1,
     "status": "REJECTED",
-    "paymentStatus": "REFUND_PENDING"
+    "paymentStatus": "REFUND_PENDING",
+    "riderAssignmentStatus": null,
+    "message": null
   }
   ```
 
@@ -592,9 +659,9 @@ Transitions an order from `PLACED` to `REJECTED` and records history. If the ord
 
 ---
 
-### 6. Mark Order Ready (Restaurant)
+### 7. Mark Order Ready (Restaurant)
 
-Transitions an order from `ACCEPTED` to `READY_FOR_PICKUP` and records history.
+Transitions an order from `ACCEPTED` to `READY_FOR_PICKUP` and records history. Returns the current `riderAssignmentStatus` and message.
 
 - **Endpoint:** `PUT /restaurants/{restaurantId}/orders/{orderId}/ready`
 - **Path Parameters:**
@@ -608,7 +675,9 @@ Transitions an order from `ACCEPTED` to `READY_FOR_PICKUP` and records history.
   {
     "orderId": 1,
     "status": "READY_FOR_PICKUP",
-    "paymentStatus": "SUCCESS"
+    "paymentStatus": "SUCCESS",
+    "riderAssignmentStatus": "ASSIGNED",
+    "message": "Rider assigned to pick up this order."
   }
   ```
 
@@ -619,10 +688,11 @@ Transitions an order from `ACCEPTED` to `READY_FOR_PICKUP` and records history.
 
 ---
 
-### 7. Update Rider Status
+### 8. Update Rider Status
 
 Sets a rider's availability (`online`). Locks the rider row with `SELECT ... FOR UPDATE`.
 
+- If setting `online: true`, flushes the update and immediately runs `assignWaitingOrders()` to rescue any waiting orders.
 - If setting `online: false` and the rider has an active order (`ACCEPTED`, `READY_FOR_PICKUP`, or `PICKED_UP`), returns `409 Conflict`.
 - If setting `online: false` and the rider has a `PENDING` offer in `rider_requests`, marks that offer `EXPIRED` and immediately attempts to reassign the order to the next nearest eligible online rider.
 
@@ -660,6 +730,147 @@ Sets a rider's availability (`online`). Locks the rider row with `SELECT ... FOR
 
 ---
 
+### 9. Get Pending Rider Requests
+
+Returns the rider's current `PENDING` delivery offer (0 or 1 item).
+
+- **Endpoint:** `GET /riders/{riderId}/requests`
+- **Path Parameters:**
+  - `riderId` (`Long`, required) — ID of the rider
+
+- **Success Response:** `200 OK` (`Array<RiderRequestResponse>`)
+
+  ```json
+  [
+    {
+      "requestId": 1,
+      "orderId": 1,
+      "restaurantName": "Spice Garden",
+      "deliveryAddress": "123 MG Road, Bengaluru",
+      "totalAmount": 780.00,
+      "status": "PENDING",
+      "requestedAt": "2026-12-25T10:15:00"
+    }
+  ]
+  ```
+
+- **Possible Errors:**
+  - `404 Not Found` — rider not found
+
+---
+
+### 10. Accept Rider Request
+
+Accepts a `PENDING` offer for the rider and assigns `orders.rider_id`. Allowed while the order is `ACCEPTED` or `READY_FOR_PICKUP`.
+
+- **Endpoint:** `PUT /riders/{riderId}/requests/{requestId}/accept`
+- **Path Parameters:**
+  - `riderId` (`Long`, required) — must own the request
+  - `requestId` (`Long`, required) — ID of the `rider_requests` row
+
+- **Success Response:** `200 OK` (`RiderRequestActionResponse`)
+
+  ```json
+  {
+    "requestId": 1,
+    "orderId": 1,
+    "riderId": 4,
+    "requestStatus": "ACCEPTED",
+    "orderStatus": "ACCEPTED",
+    "nextOfferedRiderId": null
+  }
+  ```
+
+- **Possible Errors:**
+  - `403 Forbidden` — request belongs to another rider
+  - `404 Not Found` — rider or request not found
+  - `409 Conflict` — request is not `PENDING`, rider is offline, rider already has an active order, order is already assigned, or order status is not `ACCEPTED`/`READY_FOR_PICKUP`
+
+---
+
+### 11. Reject Rider Request
+
+Marks a `PENDING` offer as `REJECTED`, flushes it (keeping `(order_id, rider_id)` so this rider is never offered the same order again), and immediately offers the order to the next nearest eligible online rider.
+
+- **Endpoint:** `PUT /riders/{riderId}/requests/{requestId}/reject`
+- **Path Parameters:**
+  - `riderId` (`Long`, required) — must own the request
+  - `requestId` (`Long`, required) — ID of the `rider_requests` row
+
+- **Success Response:** `200 OK` (`RiderRequestActionResponse`)
+
+  ```json
+  {
+    "requestId": 1,
+    "orderId": 1,
+    "riderId": 4,
+    "requestStatus": "REJECTED",
+    "orderStatus": "ACCEPTED",
+    "nextOfferedRiderId": 5
+  }
+  ```
+
+  *(`nextOfferedRiderId` is `null` if no other eligible rider is currently available; the order then waits in `WAITING_FOR_RIDER` and is retried automatically.)*
+
+- **Possible Errors:**
+  - `403 Forbidden` — request belongs to another rider
+  - `404 Not Found` — rider or request not found
+  - `409 Conflict` — request is not `PENDING`
+
+---
+
+### 12. Mark Order Picked Up (Rider)
+
+Transitions an assigned order from `READY_FOR_PICKUP` to `PICKED_UP` and records history.
+
+- **Endpoint:** `PUT /riders/{riderId}/orders/{orderId}/pickup`
+- **Path Parameters:**
+  - `riderId` (`Long`, required) — must be assigned to the order
+  - `orderId` (`Long`, required) — ID of the order
+
+- **Success Response:** `200 OK` (`RiderOrderResponse`)
+
+  ```json
+  {
+    "orderId": 1,
+    "riderId": 4,
+    "status": "PICKED_UP"
+  }
+  ```
+
+- **Possible Errors:**
+  - `403 Forbidden` — order is not assigned to `riderId`
+  - `404 Not Found` — rider or order not found
+  - `409 Conflict` — invalid order state transition (e.g., order is not `READY_FOR_PICKUP`)
+
+---
+
+### 13. Mark Order Delivered (Rider)
+
+Transitions an assigned order from `PICKED_UP` to `DELIVERED`, records history, flushes (freeing `active_rider_id` in MySQL), and immediately runs `assignWaitingOrders()` so the freed rider can take the next waiting order.
+
+- **Endpoint:** `PUT /riders/{riderId}/orders/{orderId}/deliver`
+- **Path Parameters:**
+  - `riderId` (`Long`, required) — must be assigned to the order
+  - `orderId` (`Long`, required) — ID of the order
+
+- **Success Response:** `200 OK` (`RiderOrderResponse`)
+
+  ```json
+  {
+    "orderId": 1,
+    "riderId": 4,
+    "status": "DELIVERED"
+  }
+  ```
+
+- **Possible Errors:**
+  - `403 Forbidden` — order is not assigned to `riderId`
+  - `404 Not Found` — rider or order not found
+  - `409 Conflict` — invalid order state transition (e.g., order is not `PICKED_UP`)
+
+---
+
 ## End-to-End Flow Example
 
 Using the seeded customer (`id=1`), restaurant (`id=1` — Spice Garden), and menu items (`2` Chicken Biryani, `3` Garlic Naan):
@@ -693,13 +904,23 @@ curl http://localhost:8080/restaurants/1/orders
 # 4. Accept order (also creates a PENDING rider_requests row for the nearest online rider)
 curl -X PUT http://localhost:8080/restaurants/1/orders/1/accept
 
-# 5. Mark order ready for pickup
+# 5. Customer checks order status (shows OFFERED / WAITING_FOR_RIDER / ASSIGNED + message)
+curl http://localhost:8080/customers/1/orders/1
+
+# 6. Rider checks pending offer (copy requestId)
+curl http://localhost:8080/riders/4/requests
+
+# 7. Rider accepts offer (or /reject to pass to the next nearest rider)
+curl -X PUT http://localhost:8080/riders/4/requests/1/accept
+
+# 8. Restaurant marks order ready for pickup
 curl -X PUT http://localhost:8080/restaurants/1/orders/1/ready
 
-# 6. Toggle a rider offline (if that rider had the PENDING offer, it expires & reassigns)
-curl -X PUT http://localhost:8080/riders/4/status \
-  -H "Content-Type: application/json" \
-  -d '{ "online": false }'
+# 9. Rider picks up order
+curl -X PUT http://localhost:8080/riders/4/orders/1/pickup
+
+# 10. Rider delivers order (frees active_rider_id and retries waiting orders)
+curl -X PUT http://localhost:8080/riders/4/orders/1/deliver
 ```
 
 ---
@@ -752,15 +973,16 @@ Loaded automatically from `src/main/resources/data.sql` (`INSERT IGNORE`):
 - **`PaymentStatus`:** `PENDING`, `SUCCESS`, `FAILED`, `REFUND_PENDING`, `REFUNDED`
 - **`PaymentMode`:** `SUCCESS`, `FAIL`, `LATE`
 - **`RiderRequestStatus`:** `PENDING`, `ACCEPTED`, `REJECTED`, `EXPIRED`
+- **`AssignmentStatus`:** `NOT_STARTED`, `WAITING_FOR_RIDER`, `OFFERED`, `ASSIGNED`
 
 ---
 
 ## Current Scope & Not-Yet-Exposed Endpoints
 
-The database schema and `OrderStateMachine` already support the full delivery lifecycle, while REST controllers currently cover order creation, payment, restaurant intake/readiness, and rider online/offline status. The following operations are **not yet exposed as REST endpoints**:
+The REST API now covers order placement, payment, customer status tracking, restaurant intake/readiness, and the full rider dispatch-to-delivery lifecycle (online/offline, requests, accept/reject, pickup, deliver, and waiting-order auto-retry). The following operations are **not yet exposed as REST endpoints**:
 
 - Listing restaurants and menu items
-- Viewing order details / status history for a customer
 - Customer order cancellation (`CANCELLED` state)
-- Rider endpoints to view pending offers, accept/reject offers (`rider_requests` -> `ACCEPTED`/`REJECTED`), update GPS location, mark orders `PICKED_UP`, and mark orders `DELIVERED`
+- Updating rider GPS location
+- Assignment attempt audit log (`assignment_attempts`)
 - Processing refunds (`REFUND_PENDING` -> `REFUNDED`)
