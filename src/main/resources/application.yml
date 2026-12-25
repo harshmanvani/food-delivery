@@ -1,0 +1,32 @@
+# Common configuration shared across all environments.
+# Do NOT put database URLs, usernames, or passwords in this file.
+
+spring:
+  application:
+    name: food-delivery-backend
+
+  # Choose which environment file to load:
+  # - "dev"        -> loads application-dev.yml (local development)
+  # - "production" -> loads application-production.yml (live server)
+  # Override anytime with the SPRING_PROFILES_ACTIVE environment variable.
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+
+  # Use READ_COMMITTED so locking checks in MySQL see the latest committed rows
+  # instead of a stale REPEATABLE READ snapshot (and avoid gap-lock deadlocks).
+  datasource:
+    hikari:
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+
+  # Run schema.sql and data.sql automatically on startup (both are safe to re-run)
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+
+  # Keep Hibernate from changing tables created by schema.sql
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false

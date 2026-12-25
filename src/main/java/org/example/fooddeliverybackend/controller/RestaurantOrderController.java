@@ -33,4 +33,9 @@ public class RestaurantOrderController {
     public OrderActionResponse rejectOrder(@PathVariable Long restaurantId, @PathVariable Long orderId) {
         return restaurantOrderService.rejectOrder(restaurantId, orderId);
     }
+
+    @PutMapping("/{orderId}/ready")
+    public OrderActionResponse markOrderReady(@PathVariable Long restaurantId, @PathVariable Long orderId) {
+        return restaurantOrderService.markOrderReady(restaurantId, orderId);
+    }
 }
