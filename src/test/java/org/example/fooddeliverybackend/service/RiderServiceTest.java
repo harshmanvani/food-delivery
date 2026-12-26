@@ -196,6 +196,7 @@ class RiderServiceTest {
         when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
         when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
                 .thenReturn(false);
+        when(orderRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(order));
 
         RiderRequestActionResponse response = riderService.acceptRequest(4L, 10L);
 
@@ -203,8 +204,12 @@ class RiderServiceTest {
         assertEquals(4L, order.getRiderId());
         assertEquals(OrderStatus.ACCEPTED, response.orderStatus());
         assertNull(response.nextOfferedRiderId());
-        verify(riderRequestRepository).saveAndFlush(pending);
-        verify(orderRepository).saveAndFlush(order);
+
+        InOrder inOrder = inOrder(riderRepository, orderRepository, riderRequestRepository);
+        inOrder.verify(riderRepository).findByIdForUpdate(4L);
+        inOrder.verify(orderRepository).findByIdForUpdate(100L);
+        inOrder.verify(riderRequestRepository).saveAndFlush(pending);
+        inOrder.verify(orderRepository).saveAndFlush(order);
     }
 
     @Test
@@ -222,6 +227,7 @@ class RiderServiceTest {
         when(riderRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
         when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
                 .thenReturn(false);
+        when(orderRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(order));
 
         RiderRequestActionResponse response = riderService.acceptRequest(4L, 10L);
 

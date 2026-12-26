@@ -115,7 +115,9 @@ public class RiderService {
             throw new ConflictException("Rider already has an active order");
         }
 
-        Order order = request.getOrder();
+        Long orderId = request.getOrder().getId();
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
         if (order.getRiderId() != null) {
             throw new ConflictException("Order is already assigned to another rider");
         }
