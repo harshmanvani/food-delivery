@@ -1,5 +1,6 @@
 package org.example.fooddeliverybackend.service;
 
+import org.example.fooddeliverybackend.entity.Customer;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.Restaurant;
@@ -13,6 +14,7 @@ import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
+import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderStatusResponse;
@@ -350,5 +352,62 @@ class RiderServiceTest {
 
         assertEquals(RiderRequestStatus.REJECTED, response.requestStatus());
         assertNull(response.nextOfferedRiderId());
+    }
+
+    @Test
+    void returnsActiveOrderDetailsForRider() {
+        Customer customer = Customer.builder().id(1L).name("Aarav Sharma").phone("+919876543210").build();
+        Restaurant restaurant = Restaurant.builder()
+                .id(1L)
+                .name("Spice Garden")
+                .latitude(new BigDecimal("12.9716000"))
+                .longitude(new BigDecimal("77.5946000"))
+                .build();
+        Order order = Order.builder()
+                .id(100L)
+                .riderId(4L)
+                .customer(customer)
+                .restaurant(restaurant)
+                .status(OrderStatus.READY_FOR_PICKUP)
+                .deliveryAddress("123 MG Road, Bengaluru")
+                .deliveryLatitude(new BigDecimal("12.9756000"))
+                .deliveryLongitude(new BigDecimal("77.6066000"))
+                .totalAmount(new BigDecimal("780.00"))
+                .build();
+
+        when(riderRepository.existsById(4L)).thenReturn(true);
+        when(orderRepository.findFirstByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(Optional.of(order));
+
+        Optional<RiderActiveOrderResponse> result = riderService.getActiveOrder(4L);
+
+        assertTrue(result.isPresent());
+        RiderActiveOrderResponse active = result.get();
+        assertEquals(100L, active.orderId());
+        assertEquals(OrderStatus.READY_FOR_PICKUP, active.orderStatus());
+        assertEquals("Spice Garden", active.restaurantName());
+        assertEquals(new BigDecimal("12.9716000"), active.restaurantLatitude());
+        assertEquals(new BigDecimal("77.5946000"), active.restaurantLongitude());
+        assertEquals("123 MG Road, Bengaluru", active.deliveryAddress());
+        assertEquals(new BigDecimal("12.9756000"), active.deliveryLatitude());
+        assertEquals(new BigDecimal("77.6066000"), active.deliveryLongitude());
+        assertEquals("Aarav Sharma", active.customerName());
+        assertEquals("+919876543210", active.customerPhone());
+        assertEquals(new BigDecimal("780.00"), active.totalAmount());
+    }
+
+    @Test
+    void returnsEmptyWhenRiderHasNoActiveOrder() {
+        when(riderRepository.existsById(4L)).thenReturn(true);
+        when(orderRepository.findFirstByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(Optional.empty());
+
+        assertTrue(riderService.getActiveOrder(4L).isEmpty());
+    }
+
+    @Test
+    void throwsNotFoundWhenGettingActiveOrderForMissingRider() {
+        when(riderRepository.existsById(999L)).thenReturn(false);
+        assertThrows(ResourceNotFoundException.class, () -> riderService.getActiveOrder(999L));
     }
 }

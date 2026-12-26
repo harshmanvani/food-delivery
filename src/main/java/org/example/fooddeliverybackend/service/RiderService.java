@@ -46,6 +46,20 @@ public class RiderService {
             Long nextOfferedRiderId
     ) {}
 
+    public record RiderActiveOrderResponse(
+            Long orderId,
+            OrderStatus orderStatus,
+            String restaurantName,
+            BigDecimal restaurantLatitude,
+            BigDecimal restaurantLongitude,
+            String deliveryAddress,
+            BigDecimal deliveryLatitude,
+            BigDecimal deliveryLongitude,
+            String customerName,
+            String customerPhone,
+            BigDecimal totalAmount
+    ) {}
+
     private final RiderRepository riderRepository;
     private final RiderRequestRepository riderRequestRepository;
     private final OrderRepository orderRepository;
@@ -101,6 +115,28 @@ public class RiderService {
                     ));
                 })
                 .orElseGet(List::of);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<RiderActiveOrderResponse> getActiveOrder(Long riderId) {
+        if (!riderRepository.existsById(riderId)) {
+            throw new ResourceNotFoundException("Rider not found: " + riderId);
+        }
+
+        return orderRepository.findFirstByRiderIdAndStatusIn(riderId, RiderAssignmentService.ACTIVE_ORDER_STATUSES)
+                .map(order -> new RiderActiveOrderResponse(
+                        order.getId(),
+                        order.getStatus(),
+                        order.getRestaurant().getName(),
+                        order.getRestaurant().getLatitude(),
+                        order.getRestaurant().getLongitude(),
+                        order.getDeliveryAddress(),
+                        order.getDeliveryLatitude(),
+                        order.getDeliveryLongitude(),
+                        order.getCustomer().getName(),
+                        order.getCustomer().getPhone(),
+                        order.getTotalAmount()
+                ));
     }
 
     @Transactional

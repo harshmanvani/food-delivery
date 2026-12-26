@@ -21,6 +21,8 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
 
     boolean existsByRiderIdAndStatusIn(Long riderId, Collection<OrderStatus> statuses);
 
+    Optional<Order> findFirstByRiderIdAndStatusIn(Long riderId, Collection<OrderStatus> statuses);
+
     @Query(value = "SELECT * FROM orders WHERE id = :orderId FOR UPDATE", nativeQuery = true)
     Optional<Order> findByIdForUpdate(@Param("orderId") Long orderId);
 

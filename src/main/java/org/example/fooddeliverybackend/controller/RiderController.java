@@ -2,9 +2,11 @@ package org.example.fooddeliverybackend.controller;
 
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.service.RiderService;
+import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderStatusResponse;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -50,5 +52,12 @@ public class RiderController {
             @PathVariable Long requestId
     ) {
         return riderService.rejectRequest(riderId, requestId);
+    }
+
+    @GetMapping("/orders/active")
+    public ResponseEntity<RiderActiveOrderResponse> getActiveOrder(@PathVariable Long riderId) {
+        return riderService.getActiveOrder(riderId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 }
