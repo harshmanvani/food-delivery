@@ -213,6 +213,75 @@ class RiderAssignmentServiceTest {
         assertTrue(service.assignRiderForOrder(assignedOrder).isEmpty());
     }
 
+    @Test
+    void retriesWaitingOrdersAndSkipsUnassignableOne() {
+        Order unassignable = Order.builder()
+                .id(101L)
+                .restaurant(acceptedOrder.getRestaurant())
+                .status(OrderStatus.ACCEPTED)
+                .riderId(null)
+                .build();
+        Order assignable = Order.builder()
+                .id(102L)
+                .restaurant(acceptedOrder.getRestaurant())
+                .status(OrderStatus.READY_FOR_PICKUP)
+                .riderId(null)
+                .build();
+        RiderCandidateProjection near = candidate(4L, "12.9730000", "77.5960000");
+        Rider nearRider = Rider.builder().id(4L).name("Arjun").online(true).build();
+
+        when(orderRepository.findWaitingOrders()).thenReturn(List.of(unassignable, assignable));
+        when(riderRequestRepository.findByOrderIdAndStatus(101L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(riderRepository.findEligibleCandidates(101L)).thenReturn(List.of());
+        when(riderRequestRepository.findByOrderIdAndStatus(102L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(riderRepository.findEligibleCandidates(102L)).thenReturn(List.of(near));
+        when(riderRepository.lockOnlineRiderSkipLocked(4L)).thenReturn(Optional.of(nearRider));
+        when(orderRepository.existsByRiderIdAndStatusIn(4L, RiderAssignmentService.ACTIVE_ORDER_STATUSES))
+                .thenReturn(false);
+        when(riderRequestRepository.existsByRiderIdAndStatus(4L, RiderRequestStatus.PENDING))
+                .thenReturn(false);
+        when(riderRequestRepository.existsByOrderIdAndRiderId(102L, 4L))
+                .thenReturn(false);
+        when(riderRequestRepository.saveAndFlush(any(RiderRequest.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        int assigned = service.assignWaitingOrders();
+
+        assertEquals(1, assigned);
+    }
+
+    @Test
+    void reportsClearAssignmentStates() {
+        Order assigned = Order.builder().id(1L).status(OrderStatus.ACCEPTED).riderId(4L).build();
+        assertEquals(
+                RiderAssignmentService.AssignmentStatus.ASSIGNED,
+                service.getAssignmentInfo(assigned, false).status()
+        );
+
+        Order offered = Order.builder().id(2L).status(OrderStatus.ACCEPTED).riderId(null).build();
+        when(riderRequestRepository.findByOrderIdAndStatus(2L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.of(RiderRequest.builder().id(9L).build()));
+        assertEquals(
+                RiderAssignmentService.AssignmentStatus.OFFERED,
+                service.getAssignmentInfo(offered, true).status()
+        );
+
+        Order waiting = Order.builder().id(3L).status(OrderStatus.READY_FOR_PICKUP).riderId(null).build();
+        when(riderRequestRepository.findByOrderIdAndStatus(3L, RiderRequestStatus.PENDING))
+                .thenReturn(Optional.empty());
+        RiderAssignmentService.AssignmentInfo waitingInfo = service.getAssignmentInfo(waiting, false);
+        assertEquals(RiderAssignmentService.AssignmentStatus.WAITING_FOR_RIDER, waitingInfo.status());
+        assertTrue(waitingInfo.message().contains("busy"));
+
+        Order placed = Order.builder().id(4L).status(OrderStatus.PLACED).riderId(null).build();
+        assertEquals(
+                RiderAssignmentService.AssignmentStatus.NOT_STARTED,
+                service.getAssignmentInfo(placed, false).status()
+        );
+    }
+
     private RiderCandidateProjection candidate(Long id, String lat, String lng) {
         return new RiderCandidateProjection() {
             @Override

@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.service;
 import org.example.fooddeliverybackend.entity.Customer;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
+import org.example.fooddeliverybackend.entity.OrderStatusHistory;
 import org.example.fooddeliverybackend.entity.Restaurant;
 import org.example.fooddeliverybackend.entity.Rider;
 import org.example.fooddeliverybackend.entity.RiderRequest;
@@ -12,9 +13,11 @@ import org.example.fooddeliverybackend.exception.ConflictException;
 import org.example.fooddeliverybackend.exception.ForbiddenException;
 import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
+import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
 import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderStatusResponse;
@@ -53,6 +56,12 @@ class RiderServiceTest {
     private OrderRepository orderRepository;
 
     @Mock
+    private OrderStatusHistoryRepository orderStatusHistoryRepository;
+
+    @Mock
+    private OrderStateMachine stateMachine;
+
+    @Mock
     private RiderAssignmentService riderAssignmentService;
 
     @InjectMocks
@@ -79,7 +88,9 @@ class RiderServiceTest {
 
         assertTrue(response.online());
         assertTrue(rider.isOnline());
-        verify(riderRepository).save(rider);
+        InOrder inOrder = inOrder(riderRepository, riderAssignmentService);
+        inOrder.verify(riderRepository).saveAndFlush(rider);
+        inOrder.verify(riderAssignmentService).assignWaitingOrders();
     }
 
     @Test
@@ -409,5 +420,62 @@ class RiderServiceTest {
     void throwsNotFoundWhenGettingActiveOrderForMissingRider() {
         when(riderRepository.existsById(999L)).thenReturn(false);
         assertThrows(ResourceNotFoundException.class, () -> riderService.getActiveOrder(999L));
+    }
+
+    @Test
+    void picksUpReadyOrderAssignedToRider() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).riderId(4L).status(OrderStatus.READY_FOR_PICKUP).build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+
+        RiderOrderResponse response = riderService.pickupOrder(4L, 100L);
+
+        assertEquals(OrderStatus.PICKED_UP, response.status());
+        assertEquals(4L, response.riderId());
+        verify(stateMachine).validateTransition(OrderStatus.READY_FOR_PICKUP, OrderStatus.PICKED_UP);
+        verify(orderRepository).saveAndFlush(order);
+        verify(orderStatusHistoryRepository).save(any(OrderStatusHistory.class));
+    }
+
+    @Test
+    void forbidsPickingUpOrderAssignedToAnotherRider() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).riderId(5L).status(OrderStatus.READY_FOR_PICKUP).build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+
+        assertThrows(ForbiddenException.class, () -> riderService.pickupOrder(4L, 100L));
+    }
+
+    @Test
+    void deliversOrderFlushesFirstAndRetriesWaitingOrders() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).riderId(4L).status(OrderStatus.PICKED_UP).build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+
+        RiderOrderResponse response = riderService.deliverOrder(4L, 100L);
+
+        assertEquals(OrderStatus.DELIVERED, response.status());
+        verify(stateMachine).validateTransition(OrderStatus.PICKED_UP, OrderStatus.DELIVERED);
+        InOrder inOrder = inOrder(orderRepository, orderStatusHistoryRepository, riderAssignmentService);
+        inOrder.verify(orderRepository).saveAndFlush(order);
+        inOrder.verify(orderStatusHistoryRepository).save(any(OrderStatusHistory.class));
+        inOrder.verify(riderAssignmentService).assignWaitingOrders();
+    }
+
+    @Test
+    void forbidsDeliveringOrderAssignedToAnotherRider() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        Order order = Order.builder().id(100L).riderId(5L).status(OrderStatus.PICKED_UP).build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+
+        assertThrows(ForbiddenException.class, () -> riderService.deliverOrder(4L, 100L));
     }
 }
