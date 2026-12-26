@@ -101,7 +101,7 @@ public class RestaurantOrderService {
 
     private Order getRestaurantOrder(Long restaurantId, Long orderId) {
         ensureRestaurantExists(restaurantId);
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
         if (!order.getRestaurant().getId().equals(restaurantId)) {
             throw new ForbiddenException("Order does not belong to restaurant " + restaurantId);

@@ -18,32 +18,22 @@ public interface RiderRepository extends JpaRepository<Rider, Long> {
     }
 
     @Query(value = """
-            SELECT r.id AS riderId,
-                   rl.latitude AS latitude,
-                   rl.longitude AS longitude
-            FROM riders r
-            INNER JOIN rider_locations rl ON rl.rider_id = r.id
-            WHERE r.is_online = TRUE
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM orders o
-                  WHERE o.rider_id = r.id
-                    AND o.status IN ('ACCEPTED', 'READY_FOR_PICKUP', 'PICKED_UP')
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM rider_requests rr_pending
-                  WHERE rr_pending.rider_id = r.id
-                    AND rr_pending.status = 'PENDING'
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM rider_requests rr_order
-                  WHERE rr_order.order_id = :orderId
-                    AND rr_order.rider_id = r.id
-              )
-            ORDER BY r.id ASC
-            """, nativeQuery = true)
+        SELECT r.id AS riderId, rl.latitude, rl.longitude
+        FROM riders r
+        JOIN rider_locations rl ON rl.rider_id = r.id
+        WHERE r.is_online = TRUE
+          AND NOT EXISTS (
+              SELECT 1 FROM orders o
+              WHERE o.rider_id = r.id
+                AND o.status IN ('ACCEPTED', 'READY_FOR_PICKUP', 'PICKED_UP')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM rider_requests rr
+              WHERE rr.rider_id = r.id
+                AND (rr.status = 'PENDING' OR rr.order_id = :orderId)
+          )
+        ORDER BY r.id
+        """, nativeQuery = true)
     List<RiderCandidateProjection> findEligibleCandidates(@Param("orderId") Long orderId);
 
     @Query(value = """
@@ -54,4 +44,7 @@ public interface RiderRepository extends JpaRepository<Rider, Long> {
             FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     Optional<Rider> lockOnlineRiderSkipLocked(@Param("riderId") Long riderId);
+
+    @Query(value = "SELECT * FROM riders WHERE id = :riderId FOR UPDATE", nativeQuery = true)
+    Optional<Rider> findByIdForUpdate(@Param("riderId") Long riderId);
 }
