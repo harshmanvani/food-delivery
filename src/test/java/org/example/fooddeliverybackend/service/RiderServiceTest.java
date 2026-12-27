@@ -6,6 +6,7 @@ import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.OrderStatusHistory;
 import org.example.fooddeliverybackend.entity.Restaurant;
 import org.example.fooddeliverybackend.entity.Rider;
+import org.example.fooddeliverybackend.entity.RiderLocation;
 import org.example.fooddeliverybackend.entity.RiderRequest;
 import org.example.fooddeliverybackend.entity.RiderRequestStatus;
 import org.example.fooddeliverybackend.exception.BadRequestException;
@@ -14,9 +15,11 @@ import org.example.fooddeliverybackend.exception.ForbiddenException;
 import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
 import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
+import org.example.fooddeliverybackend.repository.RiderLocationRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
 import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderLocationResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
@@ -29,11 +32,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,6 +53,9 @@ class RiderServiceTest {
 
     @Mock
     private RiderRepository riderRepository;
+
+    @Mock
+    private RiderLocationRepository riderLocationRepository;
 
     @Mock
     private RiderRequestRepository riderRequestRepository;
@@ -477,5 +485,98 @@ class RiderServiceTest {
         when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
 
         assertThrows(ForbiddenException.class, () -> riderService.deliverOrder(4L, 100L));
+    }
+
+    @Test
+    void rejectsInvalidCoordinatesOnLocationUpdate() {
+        assertThrows(BadRequestException.class,
+                () -> riderService.updateLocation(4L, null, new BigDecimal("77.59"), null));
+        assertThrows(BadRequestException.class,
+                () -> riderService.updateLocation(4L, new BigDecimal("91.0"), new BigDecimal("77.59"), null));
+        assertThrows(BadRequestException.class,
+                () -> riderService.updateLocation(4L, new BigDecimal("12.97"), new BigDecimal("-181.0"), null));
+        verify(riderRepository, never()).findByIdForUpdate(any());
+    }
+
+    @Test
+    void throwsNotFoundWhenUpdatingLocationForMissingRider() {
+        when(riderRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+        assertThrows(ResourceNotFoundException.class,
+                () -> riderService.updateLocation(999L, new BigDecimal("12.97"), new BigDecimal("77.59"), null));
+    }
+
+    @Test
+    void createsLocationWhenNoneExistsYet() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        BigDecimal lat = new BigDecimal("12.9716000");
+        BigDecimal lng = new BigDecimal("77.5946000");
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderLocationRepository.findById(4L)).thenReturn(Optional.empty());
+        when(riderLocationRepository.saveAndFlush(any(RiderLocation.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        RiderLocationResponse response = riderService.updateLocation(4L, lat, lng, null);
+
+        assertEquals(4L, response.riderId());
+        assertEquals(lat, response.latitude());
+        assertEquals(lng, response.longitude());
+        assertNotNull(response.updatedAt());
+        assertTrue(response.updated());
+        verify(riderLocationRepository).saveAndFlush(any(RiderLocation.class));
+    }
+
+    @Test
+    void updatesExistingLocationAndRefreshesTimestampEvenWhenStationary() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        BigDecimal lat = new BigDecimal("12.9716000");
+        BigDecimal lng = new BigDecimal("77.5946000");
+        LocalDateTime oldTime = LocalDateTime.now().minusSeconds(20);
+        RiderLocation existing = RiderLocation.builder()
+                .riderId(4L)
+                .latitude(lat)
+                .longitude(lng)
+                .updatedAt(oldTime)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderLocationRepository.findById(4L)).thenReturn(Optional.of(existing));
+        when(riderLocationRepository.saveAndFlush(any(RiderLocation.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        RiderLocationResponse response = riderService.updateLocation(4L, lat, lng, null);
+
+        assertTrue(response.updated());
+        assertTrue(response.updatedAt().isAfter(oldTime));
+        verify(riderLocationRepository).saveAndFlush(existing);
+    }
+
+    @Test
+    void discardsOutOfOrderStaleLocationPing() {
+        Rider rider = Rider.builder().id(4L).name("Arjun").online(true).build();
+        LocalDateTime newerTime = LocalDateTime.now();
+        LocalDateTime olderTime = newerTime.minusSeconds(15);
+        RiderLocation existing = RiderLocation.builder()
+                .riderId(4L)
+                .latitude(new BigDecimal("12.9750000"))
+                .longitude(new BigDecimal("77.6000000"))
+                .updatedAt(newerTime)
+                .build();
+
+        when(riderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(rider));
+        when(riderLocationRepository.findById(4L)).thenReturn(Optional.of(existing));
+
+        RiderLocationResponse response = riderService.updateLocation(
+                4L,
+                new BigDecimal("12.9700000"),
+                new BigDecimal("77.5900000"),
+                olderTime
+        );
+
+        assertFalse(response.updated());
+        assertEquals(new BigDecimal("12.9750000"), response.latitude());
+        assertEquals(new BigDecimal("77.6000000"), response.longitude());
+        assertEquals(newerTime, response.updatedAt());
+        verify(riderLocationRepository, never()).saveAndFlush(any());
     }
 }
