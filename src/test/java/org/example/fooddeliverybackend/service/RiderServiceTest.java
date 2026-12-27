@@ -1,5 +1,7 @@
 package org.example.fooddeliverybackend.service;
 
+import org.example.fooddeliverybackend.dto.TrackingDtos.OrderStatusChangedEvent;
+import org.example.fooddeliverybackend.dto.TrackingDtos.RiderLocationChangedEvent;
 import org.example.fooddeliverybackend.entity.Customer;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
@@ -30,6 +32,7 @@ import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -71,6 +74,9 @@ class RiderServiceTest {
 
     @Mock
     private RiderAssignmentService riderAssignmentService;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     private RiderService riderService;
@@ -445,6 +451,7 @@ class RiderServiceTest {
         verify(stateMachine).validateTransition(OrderStatus.READY_FOR_PICKUP, OrderStatus.PICKED_UP);
         verify(orderRepository).saveAndFlush(order);
         verify(orderStatusHistoryRepository).save(any(OrderStatusHistory.class));
+        verify(eventPublisher).publishEvent(new OrderStatusChangedEvent(100L));
     }
 
     @Test
@@ -474,6 +481,7 @@ class RiderServiceTest {
         inOrder.verify(orderRepository).saveAndFlush(order);
         inOrder.verify(orderStatusHistoryRepository).save(any(OrderStatusHistory.class));
         inOrder.verify(riderAssignmentService).assignWaitingOrders();
+        verify(eventPublisher).publishEvent(new OrderStatusChangedEvent(100L));
     }
 
     @Test
@@ -549,6 +557,7 @@ class RiderServiceTest {
         assertTrue(response.updated());
         assertTrue(response.updatedAt().isAfter(oldTime));
         verify(riderLocationRepository).saveAndFlush(existing);
+        verify(eventPublisher).publishEvent(any(RiderLocationChangedEvent.class));
     }
 
     @Test
@@ -578,5 +587,6 @@ class RiderServiceTest {
         assertEquals(new BigDecimal("77.6000000"), response.longitude());
         assertEquals(newerTime, response.updatedAt());
         verify(riderLocationRepository, never()).saveAndFlush(any());
+        verify(eventPublisher, never()).publishEvent(any());
     }
 }

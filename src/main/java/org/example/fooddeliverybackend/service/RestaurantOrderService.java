@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.service;
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.dto.OrderActionResponse;
 import org.example.fooddeliverybackend.dto.RestaurantOrderResponse;
+import org.example.fooddeliverybackend.dto.TrackingDtos.OrderStatusChangedEvent;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.OrderStatusHistory;
@@ -14,6 +15,7 @@ import org.example.fooddeliverybackend.repository.OrderRepository;
 import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.PaymentRepository;
 import org.example.fooddeliverybackend.repository.RestaurantRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +32,7 @@ public class RestaurantOrderService {
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
     private final RiderAssignmentService riderAssignmentService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional(readOnly = true)
     public List<RestaurantOrderResponse> getPlacedOrders(Long restaurantId) {
@@ -66,6 +69,7 @@ public class RestaurantOrderService {
         order.setStatus(OrderStatus.ACCEPTED);
         saveHistory(order, OrderStatus.ACCEPTED);
         riderAssignmentService.assignRiderForOrder(order);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         RiderAssignmentService.AssignmentInfo assignment = riderAssignmentService.getAssignmentInfo(order, true);
         return new OrderActionResponse(
@@ -85,6 +89,7 @@ public class RestaurantOrderService {
         order.setStatus(OrderStatus.REJECTED);
         markRefundPendingIfPaid(order);
         saveHistory(order, OrderStatus.REJECTED);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         return new OrderActionResponse(order.getId(), order.getStatus(), order.getPaymentStatus());
     }
@@ -96,6 +101,7 @@ public class RestaurantOrderService {
 
         order.setStatus(OrderStatus.READY_FOR_PICKUP);
         saveHistory(order, OrderStatus.READY_FOR_PICKUP);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         RiderAssignmentService.AssignmentInfo assignment = riderAssignmentService.getAssignmentInfo(order, true);
         return new OrderActionResponse(

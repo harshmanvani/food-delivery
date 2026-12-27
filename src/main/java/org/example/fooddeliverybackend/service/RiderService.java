@@ -1,6 +1,8 @@
 package org.example.fooddeliverybackend.service;
 
 import lombok.RequiredArgsConstructor;
+import org.example.fooddeliverybackend.dto.TrackingDtos.OrderStatusChangedEvent;
+import org.example.fooddeliverybackend.dto.TrackingDtos.RiderLocationChangedEvent;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.OrderStatusHistory;
@@ -17,6 +19,7 @@ import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.RiderLocationRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -87,6 +90,7 @@ public class RiderService {
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
     private final RiderAssignmentService riderAssignmentService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public RiderStatusResponse updateStatus(Long riderId, Boolean online) {
@@ -161,6 +165,12 @@ public class RiderService {
         }
 
         RiderLocation saved = riderLocationRepository.saveAndFlush(location);
+        eventPublisher.publishEvent(new RiderLocationChangedEvent(
+                saved.getRiderId(),
+                saved.getLatitude(),
+                saved.getLongitude(),
+                saved.getUpdatedAt()
+        ));
         return new RiderLocationResponse(
                 saved.getRiderId(),
                 saved.getLatitude(),
@@ -241,6 +251,7 @@ public class RiderService {
 
         riderRequestRepository.saveAndFlush(request);
         orderRepository.saveAndFlush(order);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         return new RiderRequestActionResponse(
                 request.getId(),
@@ -283,6 +294,7 @@ public class RiderService {
         order.setStatus(OrderStatus.PICKED_UP);
         orderRepository.saveAndFlush(order);
         saveHistory(order, OrderStatus.PICKED_UP);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         return new RiderOrderResponse(order.getId(), riderId, order.getStatus());
     }
@@ -296,6 +308,7 @@ public class RiderService {
         order.setStatus(OrderStatus.DELIVERED);
         orderRepository.saveAndFlush(order);
         saveHistory(order, OrderStatus.DELIVERED);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         // Flush above frees active_rider_id in DB so this rider can immediately take a waiting order
         riderAssignmentService.assignWaitingOrders();
