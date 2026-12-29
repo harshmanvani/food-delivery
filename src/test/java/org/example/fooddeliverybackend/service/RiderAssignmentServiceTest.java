@@ -282,6 +282,19 @@ class RiderAssignmentServiceTest {
         );
     }
 
+    @Test
+    void reportsDeliveredMessageWhenDeliveredOrderHasRider() {
+        Order delivered = Order.builder().id(5L).status(OrderStatus.DELIVERED).riderId(4L).build();
+
+        RiderAssignmentService.AssignmentInfo customerInfo = service.getAssignmentInfo(delivered, false);
+        assertEquals(RiderAssignmentService.AssignmentStatus.ASSIGNED, customerInfo.status());
+        assertEquals("Your order has been delivered.", customerInfo.message());
+
+        RiderAssignmentService.AssignmentInfo restaurantInfo = service.getAssignmentInfo(delivered, true);
+        assertEquals(RiderAssignmentService.AssignmentStatus.ASSIGNED, restaurantInfo.status());
+        assertEquals("Order has been delivered.", restaurantInfo.message());
+    }
+
     private RiderCandidateProjection candidate(Long id, String lat, String lng) {
         return new RiderCandidateProjection() {
             @Override

@@ -124,6 +124,12 @@ public class RiderAssignmentService {
     @Transactional(readOnly = true)
     public AssignmentInfo getAssignmentInfo(Order order, boolean forRestaurant) {
         if (order.getRiderId() != null) {
+            if (order.getStatus() == OrderStatus.DELIVERED) {
+                return new AssignmentInfo(
+                        AssignmentStatus.ASSIGNED,
+                        forRestaurant ? "Order has been delivered." : "Your order has been delivered."
+                );
+            }
             return new AssignmentInfo(
                     AssignmentStatus.ASSIGNED,
                     forRestaurant ? "Rider assigned to pick up this order." : "A rider has been assigned to your order."
