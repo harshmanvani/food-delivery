@@ -295,6 +295,19 @@ class RiderAssignmentServiceTest {
         assertEquals("Order has been delivered.", restaurantInfo.message());
     }
 
+    @Test
+    void reportsPickedUpMessageWhenPickedUpOrderHasRider() {
+        Order pickedUp = Order.builder().id(6L).status(OrderStatus.PICKED_UP).riderId(4L).build();
+
+        RiderAssignmentService.AssignmentInfo customerInfo = service.getAssignmentInfo(pickedUp, false);
+        assertEquals(RiderAssignmentService.AssignmentStatus.ASSIGNED, customerInfo.status());
+        assertEquals("Your order has been picked up and is on the way.", customerInfo.message());
+
+        RiderAssignmentService.AssignmentInfo restaurantInfo = service.getAssignmentInfo(pickedUp, true);
+        assertEquals(RiderAssignmentService.AssignmentStatus.ASSIGNED, restaurantInfo.status());
+        assertEquals("Rider has picked up this order.", restaurantInfo.message());
+    }
+
     private RiderCandidateProjection candidate(Long id, String lat, String lng) {
         return new RiderCandidateProjection() {
             @Override

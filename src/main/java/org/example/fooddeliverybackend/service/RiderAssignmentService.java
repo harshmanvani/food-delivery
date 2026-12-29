@@ -130,6 +130,12 @@ public class RiderAssignmentService {
                         forRestaurant ? "Order has been delivered." : "Your order has been delivered."
                 );
             }
+            if (order.getStatus() == OrderStatus.PICKED_UP) {
+                return new AssignmentInfo(
+                        AssignmentStatus.ASSIGNED,
+                        forRestaurant ? "Rider has picked up this order." : "Your order has been picked up and is on the way."
+                );
+            }
             return new AssignmentInfo(
                     AssignmentStatus.ASSIGNED,
                     forRestaurant ? "Rider assigned to pick up this order." : "A rider has been assigned to your order."
