@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.service;
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.dto.PayOrderRequest;
 import org.example.fooddeliverybackend.dto.PayOrderResponse;
+import org.example.fooddeliverybackend.dto.TrackingDtos.OrderStatusChangedEvent;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.OrderStatusHistory;
@@ -15,6 +16,7 @@ import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
 import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.PaymentRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -28,6 +30,7 @@ public class PaymentService {
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
     private final FakePaymentService fakePaymentService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PayOrderResponse payOrder(Long customerId, Long orderId, PayOrderRequest request) {
         String key = validateAndGetKey(request);
@@ -88,6 +91,7 @@ public class PaymentService {
         paymentRepository.save(payment);
         order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
         orderRepository.save(order);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
         return buildResponse(order, payment, "Payment arrived late; marked for refund");
     }
 
@@ -101,6 +105,7 @@ public class PaymentService {
         order.setPlacedAt(placedAt);
         orderRepository.save(order);
         orderStatusHistoryRepository.save(OrderStatusHistory.builder().order(order).status(newStatus).build());
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
     }
 
     private String validateAndGetKey(PayOrderRequest request) {
