@@ -18,6 +18,7 @@ import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
 import org.example.fooddeliverybackend.repository.PaymentRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.LocalDateTime;
 
@@ -31,38 +32,52 @@ public class PaymentService {
     private final OrderStateMachine stateMachine;
     private final FakePaymentService fakePaymentService;
     private final ApplicationEventPublisher eventPublisher;
+    private final TransactionOperations transactionOperations;
+
+    private record PreparedPayment(Order order, Payment payment, PayOrderResponse immediateResponse) {}
 
     public PayOrderResponse payOrder(Long customerId, Long orderId, PayOrderRequest request) {
         String key = validateAndGetKey(request);
-        Order order = getCustomerOrder(customerId, orderId);
 
-        // Double click / retry: return already-saved payment instead of charging again
-        Payment existing = paymentRepository.findByIdempotencyKey(key).orElse(null);
-        if (existing != null) {
-            if (!existing.getOrder().getId().equals(orderId)) {
-                throw new ConflictException("idempotencyKey already used for another order");
+        PreparedPayment prepared = transactionOperations.execute(status -> {
+            Order order = getCustomerOrder(customerId, orderId);
+
+            // Double click / retry: return already-saved payment instead of charging again
+            Payment existing = paymentRepository.findByIdempotencyKey(key).orElse(null);
+            if (existing != null) {
+                if (!existing.getOrder().getId().equals(orderId)) {
+                    throw new ConflictException("idempotencyKey already used for another order");
+                }
+                return new PreparedPayment(order, existing, buildResponse(order, existing, "Payment already processed"));
             }
-            return buildResponse(order, existing, "Payment already processed");
+
+            if (order.getStatus() != OrderStatus.PAYMENT_PENDING) {
+                throw new ConflictException("Order cannot be paid in status: " + order.getStatus());
+            }
+
+            Payment payment = paymentRepository.save(Payment.builder()
+                    .order(order)
+                    .idempotencyKey(key)
+                    .amount(order.getTotalAmount())
+                    .status(PaymentStatus.PENDING)
+                    .build());
+
+            return new PreparedPayment(order, payment, null);
+        });
+
+        if (prepared.immediateResponse() != null) {
+            return prepared.immediateResponse();
         }
 
-        if (order.getStatus() != OrderStatus.PAYMENT_PENDING) {
-            throw new ConflictException("Order cannot be paid in status: " + order.getStatus());
-        }
-
-        Payment     payment = paymentRepository.save(Payment.builder()
-                .order(order)
-                .idempotencyKey(key)
-                .amount(order.getTotalAmount())
-                .status(PaymentStatus.PENDING)
-                .build());
-
+        // Charge outside any DB transaction/lock so LATE mode does not block other order updates
         FakePaymentService.PaymentResult result = fakePaymentService.charge(request.getSimulate());
 
-        // Reload fresh in case the order was cancelled while waiting (LATE mode)
-        order = orderRepository.findById(orderId)
-                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
-
-        return applyResult(order, payment, result);
+        // Reload with row lock so concurrent payments or cancellations serialize cleanly
+        return transactionOperations.execute(status -> {
+            Order freshOrder = orderRepository.findByIdForUpdate(orderId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
+            return applyResult(freshOrder, prepared.payment(), result);
+        });
     }
 
     private PayOrderResponse applyResult(Order order, Payment payment, FakePaymentService.PaymentResult result) {
@@ -86,12 +101,18 @@ public class PaymentService {
             return buildResponse(order, payment, "Payment succeeded, order placed");
         }
 
-        // Late success on cancelled/failed order -> mark for refund
+        // Late/duplicate success: refund this payment, but never overwrite an already-SUCCESS/refunded order status
         payment.setStatus(PaymentStatus.REFUND_PENDING);
         paymentRepository.save(payment);
-        order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
-        orderRepository.save(order);
-        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
+        if (order.getPaymentStatus() == PaymentStatus.SUCCESS) {
+            return buildResponse(order, payment, "Order already paid; duplicate payment marked for refund");
+        }
+        if (order.getPaymentStatus() != PaymentStatus.REFUND_PENDING
+                && order.getPaymentStatus() != PaymentStatus.REFUNDED) {
+            order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+            orderRepository.save(order);
+            eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
+        }
         return buildResponse(order, payment, "Payment arrived late; marked for refund");
     }
 
