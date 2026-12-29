@@ -3,6 +3,7 @@ package org.example.fooddeliverybackend.controller;
 import lombok.RequiredArgsConstructor;
 import org.example.fooddeliverybackend.service.RiderService;
 import org.example.fooddeliverybackend.service.RiderService.RiderActiveOrderResponse;
+import org.example.fooddeliverybackend.service.RiderService.RiderLocationResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderOrderResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestActionResponse;
 import org.example.fooddeliverybackend.service.RiderService.RiderRequestResponse;
@@ -15,6 +16,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @RestController
@@ -24,6 +27,12 @@ public class RiderController {
 
     public record UpdateRiderStatusRequest(Boolean online) {}
 
+    public record UpdateRiderLocationRequest(
+            BigDecimal latitude,
+            BigDecimal longitude,
+            LocalDateTime recordedAt
+    ) {}
+
     private final RiderService riderService;
 
     @PutMapping("/status")
@@ -32,6 +41,22 @@ public class RiderController {
             @RequestBody UpdateRiderStatusRequest request
     ) {
         return riderService.updateStatus(riderId, request == null ? null : request.online());
+    }
+
+    @PutMapping("/location")
+    public RiderLocationResponse updateLocation(
+            @PathVariable Long riderId,
+            @RequestBody UpdateRiderLocationRequest request
+    ) {
+        if (request == null) {
+            return riderService.updateLocation(riderId, null, null, null);
+        }
+        return riderService.updateLocation(
+                riderId,
+                request.latitude(),
+                request.longitude(),
+                request.recordedAt()
+        );
     }
 
     @GetMapping("/requests")

@@ -1,10 +1,13 @@
 package org.example.fooddeliverybackend.service;
 
 import lombok.RequiredArgsConstructor;
+import org.example.fooddeliverybackend.dto.TrackingDtos.OrderStatusChangedEvent;
+import org.example.fooddeliverybackend.dto.TrackingDtos.RiderLocationChangedEvent;
 import org.example.fooddeliverybackend.entity.Order;
 import org.example.fooddeliverybackend.entity.OrderStatus;
 import org.example.fooddeliverybackend.entity.OrderStatusHistory;
 import org.example.fooddeliverybackend.entity.Rider;
+import org.example.fooddeliverybackend.entity.RiderLocation;
 import org.example.fooddeliverybackend.entity.RiderRequest;
 import org.example.fooddeliverybackend.entity.RiderRequestStatus;
 import org.example.fooddeliverybackend.exception.BadRequestException;
@@ -13,13 +16,16 @@ import org.example.fooddeliverybackend.exception.ForbiddenException;
 import org.example.fooddeliverybackend.exception.ResourceNotFoundException;
 import org.example.fooddeliverybackend.repository.OrderRepository;
 import org.example.fooddeliverybackend.repository.OrderStatusHistoryRepository;
+import org.example.fooddeliverybackend.repository.RiderLocationRepository;
 import org.example.fooddeliverybackend.repository.RiderRepository;
 import org.example.fooddeliverybackend.repository.RiderRequestRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,7 +33,20 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class RiderService {
 
+    private static final BigDecimal MIN_LAT = new BigDecimal("-90");
+    private static final BigDecimal MAX_LAT = new BigDecimal("90");
+    private static final BigDecimal MIN_LNG = new BigDecimal("-180");
+    private static final BigDecimal MAX_LNG = new BigDecimal("180");
+
     public record RiderStatusResponse(Long riderId, String name, boolean online) {}
+
+    public record RiderLocationResponse(
+            Long riderId,
+            BigDecimal latitude,
+            BigDecimal longitude,
+            LocalDateTime updatedAt,
+            boolean updated
+    ) {}
 
     public record RiderRequestResponse(
             Long requestId,
@@ -65,11 +84,13 @@ public class RiderService {
     public record RiderOrderResponse(Long orderId, Long riderId, OrderStatus status) {}
 
     private final RiderRepository riderRepository;
+    private final RiderLocationRepository riderLocationRepository;
     private final RiderRequestRepository riderRequestRepository;
     private final OrderRepository orderRepository;
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final OrderStateMachine stateMachine;
     private final RiderAssignmentService riderAssignmentService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public RiderStatusResponse updateStatus(Long riderId, Boolean online) {
@@ -100,6 +121,63 @@ public class RiderService {
         }
 
         return new RiderStatusResponse(rider.getId(), rider.getName(), rider.isOnline());
+    }
+
+    @Transactional
+    public RiderLocationResponse updateLocation(
+            Long riderId,
+            BigDecimal latitude,
+            BigDecimal longitude,
+            LocalDateTime recordedAt
+    ) {
+        validateCoordinates(latitude, longitude);
+        lockRiderOrThrow(riderId);
+
+        RiderLocation location = riderLocationRepository.findById(riderId).orElse(null);
+
+        // Discard out-of-order pings older than the latest stored timestamp
+        if (location != null
+                && recordedAt != null
+                && location.getUpdatedAt() != null
+                && recordedAt.isBefore(location.getUpdatedAt())) {
+            return new RiderLocationResponse(
+                    location.getRiderId(),
+                    location.getLatitude(),
+                    location.getLongitude(),
+                    location.getUpdatedAt(),
+                    false
+            );
+        }
+
+        // Always store server timestamp so "last seen" stays accurate even when stationary
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS);
+        if (location == null) {
+            location = RiderLocation.builder()
+                    .riderId(riderId)
+                    .latitude(latitude)
+                    .longitude(longitude)
+                    .updatedAt(now)
+                    .build();
+        } else {
+            location.setLatitude(latitude);
+            location.setLongitude(longitude);
+            location.setUpdatedAt(now);
+        }
+
+        RiderLocation saved = riderLocationRepository.saveAndFlush(location);
+        eventPublisher.publishEvent(new RiderLocationChangedEvent(
+                saved.getRiderId(),
+                saved.getLatitude(),
+                saved.getLongitude(),
+                saved.getUpdatedAt()
+        ));
+        return new RiderLocationResponse(
+                saved.getRiderId(),
+                saved.getLatitude(),
+                saved.getLongitude(),
+                saved.getUpdatedAt(),
+                true
+        );
     }
 
     @Transactional(readOnly = true)
@@ -173,6 +251,7 @@ public class RiderService {
 
         riderRequestRepository.saveAndFlush(request);
         orderRepository.saveAndFlush(order);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         return new RiderRequestActionResponse(
                 request.getId(),
@@ -215,6 +294,7 @@ public class RiderService {
         order.setStatus(OrderStatus.PICKED_UP);
         orderRepository.saveAndFlush(order);
         saveHistory(order, OrderStatus.PICKED_UP);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         return new RiderOrderResponse(order.getId(), riderId, order.getStatus());
     }
@@ -228,6 +308,7 @@ public class RiderService {
         order.setStatus(OrderStatus.DELIVERED);
         orderRepository.saveAndFlush(order);
         saveHistory(order, OrderStatus.DELIVERED);
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId()));
 
         // Flush above frees active_rider_id in DB so this rider can immediately take a waiting order
         riderAssignmentService.assignWaitingOrders();
@@ -260,6 +341,15 @@ public class RiderService {
             throw new ForbiddenException("Order is not assigned to rider " + riderId);
         }
         return order;
+    }
+
+    private void validateCoordinates(BigDecimal latitude, BigDecimal longitude) {
+        if (latitude == null || latitude.compareTo(MIN_LAT) < 0 || latitude.compareTo(MAX_LAT) > 0) {
+            throw new BadRequestException("latitude must be between -90 and 90");
+        }
+        if (longitude == null || longitude.compareTo(MIN_LNG) < 0 || longitude.compareTo(MAX_LNG) > 0) {
+            throw new BadRequestException("longitude must be between -180 and 180");
+        }
     }
 
     private void saveHistory(Order order, OrderStatus status) {
